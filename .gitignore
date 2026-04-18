@@ -25,3 +25,4 @@ vendor/
 
 # Development
 todos/
+.phpunit.result.cache

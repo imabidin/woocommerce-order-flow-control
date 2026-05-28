@@ -13,6 +13,14 @@ defined( 'ABSPATH' ) || exit;
 class WOFC_Admin {
 
 	/**
+	 * Buffer of blocked target statuses for the current request, used by the
+	 * one-time `redirect_post_location` filter to append `?wofc_blocked=...`.
+	 *
+	 * @var string[]
+	 */
+	private static $blocked_targets = [];
+
+	/**
 	 * Register admin hooks.
 	 *
 	 * @since 2.0.0
@@ -23,9 +31,12 @@ class WOFC_Admin {
 		add_action( 'wofc_transition_blocked', [ __CLASS__, 'set_blocked_redirect' ], 10, 3 );
 		add_action( 'admin_enqueue_scripts', [ __CLASS__, 'enqueue_settings_assets' ] );
 
+		// Filter registered once at boot; reads from self::$blocked_targets.
+		add_filter( 'redirect_post_location', [ __CLASS__, 'inject_blocked_query_arg' ] );
+
 		add_filter( 'plugin_action_links_' . WOFC_BASENAME, [ __CLASS__, 'add_plugin_action_links' ] );
 
-		// Bulk action interception — HPOS + Legacy
+		// Bulk action interception — HPOS + Legacy.
 		add_filter( 'handle_bulk_actions-woocommerce_page_wc-orders', [ __CLASS__, 'handle_bulk_actions' ], 5, 3 );
 		add_filter( 'handle_bulk_actions-edit-shop_order', [ __CLASS__, 'handle_bulk_actions' ], 5, 3 );
 	}
@@ -56,9 +67,9 @@ class WOFC_Admin {
 	 * Set redirect query arg when a transition is blocked in admin context.
 	 *
 	 * @since 2.0.0
-	 * @param int    $order_id
-	 * @param string $from
-	 * @param string $to
+	 * @param int    $order_id Order ID.
+	 * @param string $from     Original status (clean slug).
+	 * @param string $to       Attempted target status (clean slug).
 	 */
 	public static function set_blocked_redirect( $order_id, $from, $to ) {
 		if ( ! is_admin() || wp_doing_ajax() ) {
@@ -71,9 +82,26 @@ class WOFC_Admin {
 			return;
 		}
 
-		add_filter( 'redirect_post_location', function ( $location ) use ( $to ) {
-			return add_query_arg( 'wofc_blocked', urlencode( $to ), $location );
-		} );
+		self::$blocked_targets[] = (string) $to;
+	}
+
+	/**
+	 * Append the most recent blocked target as a query arg to the post redirect URL.
+	 *
+	 * Registered once in self::init() and reads from the request-scoped buffer to
+	 * avoid stacking duplicate filters when multiple transitions are blocked in
+	 * the same request.
+	 *
+	 * @since 3.0.1
+	 * @param string $location Redirect target URL.
+	 * @return string
+	 */
+	public static function inject_blocked_query_arg( $location ) {
+		if ( empty( self::$blocked_targets ) ) {
+			return $location;
+		}
+		$to = end( self::$blocked_targets );
+		return add_query_arg( 'wofc_blocked', rawurlencode( $to ), $location );
 	}
 
 	/**

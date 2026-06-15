@@ -137,6 +137,17 @@ class WOFC_Transition_Manager {
 		$rules   = self::get_allowed_transitions();
 		$allowed = in_array( $to, $rules[ $from ] ?? [], true );
 
+		// Cancellation escape hatch: an order with no recorded payment AND no
+		// finalized invoice carries no booked revenue, so a locked order may
+		// still be cancelled. Paid or already-invoiced orders stay protected and
+		// must be reversed via a credit note (Gutschrift). Only applies when an
+		// order context is available.
+		if ( ! $allowed && 'cancelled' === $to
+			&& self::is_order_unpaid( $order_id )
+			&& ! self::order_has_finalized_invoice( $order_id ) ) {
+			$allowed = true;
+		}
+
 		/**
 		 * Override whether a specific transition is allowed.
 		 *
@@ -363,6 +374,69 @@ class WOFC_Transition_Manager {
 	// -------------------------------------------------------------------------
 	// Internal helpers
 	// -------------------------------------------------------------------------
+
+	/**
+	 * Whether an order exists and carries no recorded payment.
+	 *
+	 * Unpaid orders have no booked revenue, so cancelling them does not breach
+	 * the forward-only guarantee (which protects booked/paid orders). Returns
+	 * false whenever the payment state cannot be proven (no order context, order
+	 * not found), so the lock holds by default.
+	 *
+	 * @since 3.1.0
+	 * @param int $order_id Order ID (0 when unknown).
+	 * @return bool
+	 */
+	private static function is_order_unpaid( $order_id ) {
+		if ( ! $order_id ) {
+			return false;
+		}
+
+		$order = wc_get_order( $order_id );
+		if ( ! $order || ! is_callable( [ $order, 'get_date_paid' ] ) ) {
+			return false;
+		}
+
+		return ! $order->get_date_paid();
+	}
+
+	/**
+	 * Whether the order already has a finalized (numbered) invoice.
+	 *
+	 * A booked invoice must be reversed via a credit note (Gutschrift), never a
+	 * plain cancellation — so its presence blocks the unpaid-cancel exception
+	 * even when no payment was recorded. Detection is delegated to Storeabill
+	 * (Germanized) when available and is overridable via the
+	 * `wofc_order_has_invoice` filter so other invoicing stacks can report in.
+	 *
+	 * @since 3.1.0
+	 * @param int $order_id Order ID.
+	 * @return bool
+	 */
+	private static function order_has_finalized_invoice( $order_id ) {
+		$has_invoice = false;
+
+		if ( $order_id && function_exists( 'sab_get_invoices' ) ) {
+			$invoices = sab_get_invoices( [ 'reference_id' => $order_id, 'type' => 'invoice', 'limit' => -1 ] );
+
+			foreach ( (array) $invoices as $invoice ) {
+				if ( is_object( $invoice ) && is_callable( [ $invoice, 'is_finalized' ] ) && $invoice->is_finalized() ) {
+					$has_invoice = true;
+					break;
+				}
+			}
+		}
+
+		/**
+		 * Filter whether an order carries a booked invoice that forbids plain
+		 * cancellation. Lets non-Storeabill invoicing stacks report in.
+		 *
+		 * @since 3.1.0
+		 * @param bool $has_invoice Whether a finalized invoice exists.
+		 * @param int  $order_id    Order ID.
+		 */
+		return (bool) apply_filters( 'wofc_order_has_invoice', $has_invoice, $order_id );
+	}
 
 	/**
 	 * Read the original (pre-change) status from the order's internal data store.

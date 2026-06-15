@@ -362,4 +362,94 @@ class TransitionManagerTest extends TestCase {
 		WOFC_Transition_Manager::is_transition_allowed( 'processing', 'pending', 42 );
 		$this->assertEquals( 42, $captured_order_id );
 	}
+
+	// -----------------------------------------------------------------
+	// Test 16: Unpaid orders may be cancelled from a locked status
+	// -----------------------------------------------------------------
+
+	/**
+	 * Build a minimal order stub exposing get_date_paid()/get_id().
+	 *
+	 * @param mixed $date_paid Truthy = paid, null = unpaid.
+	 */
+	private function make_order_stub( $date_paid ) {
+		return new class( $date_paid ) {
+			private $date_paid;
+			public function __construct( $date_paid ) {
+				$this->date_paid = $date_paid;
+			}
+			public function get_date_paid() {
+				return $this->date_paid;
+			}
+			public function get_id() {
+				return 9128;
+			}
+		};
+	}
+
+	public function test_unpaid_order_can_be_cancelled_from_locked_status() {
+		Functions\when( 'wc_get_order' )->justReturn( $this->make_order_stub( null ) );
+
+		$this->assertTrue( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'cancelled', 9128 ) );
+		$this->assertTrue( WOFC_Transition_Manager::is_transition_allowed( 'processing', 'cancelled', 9128 ) );
+		$this->assertTrue( WOFC_Transition_Manager::is_transition_allowed( 'completed', 'cancelled', 9128 ) );
+	}
+
+	public function test_paid_order_cannot_be_cancelled_from_locked_status() {
+		Functions\when( 'wc_get_order' )->justReturn( $this->make_order_stub( '2026-06-01 10:00:00' ) );
+
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'cancelled', 9128 ) );
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'completed', 'cancelled', 9128 ) );
+	}
+
+	public function test_cancel_exception_requires_order_context() {
+		// No order id → payment status unknown → stays blocked.
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'cancelled' ) );
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'cancelled', 0 ) );
+	}
+
+	public function test_cancel_exception_does_not_affect_other_backward_transitions() {
+		// Even for an unpaid order, only cancellation is exempted — other
+		// backward moves stay blocked.
+		Functions\when( 'wc_get_order' )->justReturn( $this->make_order_stub( null ) );
+
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'processing', 9128 ) );
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'ready-production', 9128 ) );
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'completed', 'pending', 9128 ) );
+	}
+
+	// -----------------------------------------------------------------
+	// Test 17: A finalized invoice blocks cancellation even when unpaid
+	// -----------------------------------------------------------------
+
+	/**
+	 * Build a minimal Storeabill invoice stub exposing is_finalized().
+	 *
+	 * @param bool $finalized Whether the invoice is finalized (has a number).
+	 */
+	private function make_invoice_stub( $finalized ) {
+		return new class( $finalized ) {
+			private $finalized;
+			public function __construct( $finalized ) {
+				$this->finalized = $finalized;
+			}
+			public function is_finalized() {
+				return $this->finalized;
+			}
+		};
+	}
+
+	public function test_unpaid_order_with_finalized_invoice_cannot_be_cancelled() {
+		Functions\when( 'wc_get_order' )->justReturn( $this->make_order_stub( null ) );
+		Functions\when( 'sab_get_invoices' )->justReturn( [ $this->make_invoice_stub( true ) ] );
+
+		$this->assertFalse( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'cancelled', 9128 ) );
+	}
+
+	public function test_unpaid_order_with_only_draft_invoice_can_be_cancelled() {
+		Functions\when( 'wc_get_order' )->justReturn( $this->make_order_stub( null ) );
+		Functions\when( 'sab_get_invoices' )->justReturn( [ $this->make_invoice_stub( false ) ] );
+
+		$this->assertTrue( WOFC_Transition_Manager::is_transition_allowed( 'in-production', 'cancelled', 9128 ) );
+	}
 }

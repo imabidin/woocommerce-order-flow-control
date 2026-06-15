@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.1.0] - 2026-06-09
+
+### Added
+- **Cancellation of unpaid, un-invoiced locked orders**: A locked order (e.g. `in-production`) may now transition to `cancelled` only when it carries **no recorded payment** (`get_date_paid()` empty) **and no finalized invoice**. Paid or already-invoiced orders stay protected and must be reversed via a credit note (Gutschrift). Covers the "customer cancels before payment while in production" case without weakening the forward-only lock for booked orders. Enforced consistently across the admin-save and REST paths via `is_transition_allowed()`.
+- **Invoice detection**: finalized invoices are detected via Storeabill (`sab_get_invoices()` + `is_finalized()`) when available; the `wofc_order_has_invoice` filter lets other invoicing stacks report in.
+
 ## [3.0.0] - 2026-04-18
 
 ### Changed

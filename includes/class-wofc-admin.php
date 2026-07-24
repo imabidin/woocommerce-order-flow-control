@@ -101,7 +101,10 @@ class WOFC_Admin {
 			return $location;
 		}
 		$to = end( self::$blocked_targets );
-		return add_query_arg( 'wofc_blocked', rawurlencode( $to ), $location );
+		// add_query_arg() runs urlencode_deep() on the value internally;
+		// passing $to raw prevents double-encoding (the previous urlencode/
+		// rawurlencode wrappers caused %25-encoded output on round-trip).
+		return add_query_arg( 'wofc_blocked', $to, $location );
 	}
 
 	/**
